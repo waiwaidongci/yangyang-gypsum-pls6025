@@ -1,28 +1,31 @@
-import math
-
-from fastapi import HTTPException
 from sqlalchemy import select
 
 from src.constants.workflow import Decision, Role, RunStatus
-from src.domain.project import SPEC
+from src.models.monitor import MonitorState
 from src.models.review import Review
 from src.models.run import Run
 from src.services.audit import record
 from src.services.catalog import get_dataset
+from src.services.monitoring import ensure_download_open
 from src.services.queue import notify_worker
 from src.utils.time import utc_stamp
 
 
-def run_info(run, review):
+def run_info(run, review, gate=None):
     fields = ('id', 'label', 'dataset_id', 'created_at', 'status', 'settings')
-    return {**{key: getattr(run, key) for key in fields}, 'decision': review.decision if review else None}
+    return {**{key: getattr(run, key) for key in fields},
+            'decision': review.decision if review else None, 'monitor_gate': gate}
 
 
 def list_runs(session, actor):
-    statement = select(Run, Review).outerjoin(Review, Run.id == Review.run_id).order_by(Run.id.desc()).limit(100)
+    statement = (select(Run, Review, MonitorState)
+                 .outerjoin(Review, Run.id == Review.run_id)
+                 .outerjoin(MonitorState, Run.id == MonitorState.run_id)
+                 .order_by(Run.id.desc()).limit(100))
     if actor.role == Role.VIEWER:
         statement = statement.where(Review.decision == Decision.APPROVED)
-    return [run_info(run, review) for run, review in session.execute(statement)]
+    return [run_info(run, review, state.gate if state else None)
+            for run, review, state in session.execute(statement)]
 
 
 def get_run(session, run_id, actor):
@@ -30,22 +33,19 @@ def get_run(session, run_id, actor):
     review = session.get(Review, run_id)
     if run is None or (actor.role == Role.VIEWER and (not review or review.decision != Decision.APPROVED)):
         raise LookupError('找不到可查看的运行')
-    return run, review
+    state = session.get(MonitorState, run_id)
+    return run, review, (state.gate if state else None)
 
 
 def validate_settings(settings):
-    parameters = {item['key']: item for item in SPEC['settings']}
-    if settings.keys() - parameters.keys():
-        raise ValueError('存在本项目未定义的运行参数')
-    checked = {}
-    for key, parameter in parameters.items():
-        value = settings.get(key, parameter['default'])
-        if not math.isfinite(value) or not parameter['min'] <= value <= parameter['max']:
-            raise ValueError(f"{parameter['label']}超出范围")
-        if parameter['step'] == 1 and value != int(value):
-            raise ValueError(f"{parameter['label']}必须是整数")
-        checked[key] = int(value) if parameter['step'] == 1 else value
-    return checked
+    from src.domain.settings import parse_settings
+    maximum, threshold, tolerance, alarm_line = parse_settings(dict(settings))
+    return {
+        'max_components': maximum,
+        'screening_mpa': threshold,
+        'monitor_tolerance_mpa': tolerance,
+        'monitor_threshold_mpa': alarm_line,
+    }
 
 
 def create_run(session, payload, actor):
@@ -61,9 +61,8 @@ def create_run(session, payload, actor):
 
 
 def export_table(session, run_id, key, actor):
-    run, review = get_run(session, run_id, actor)
-    if review is None or review.decision != Decision.APPROVED:
-        raise HTTPException(409, '复核通过后可下载正式 CSV')
+    run, review, _gate = get_run(session, run_id, actor)
+    ensure_download_open(session, run, review)
     for table in run.result['tables']:
         if table['key'] == key:
             return table

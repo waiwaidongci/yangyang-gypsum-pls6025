@@ -33,7 +33,12 @@ docker compose exec -T backend python -m scripts.seed_demo
 | 启动校准 | `POST /api/runs` | `dataset_id`、`label`、可选 `settings` |
 | 查看校准 | `GET /api/runs/{id}` | 等待 `completed`，在 `result` 中读摘要、指标及各表 |
 | 质量复核 | `POST /api/runs/{id}/review` | `decision` 为 `approved` 或 `rejected`，`note` 为复核意见 |
-| 下载表 | `GET /api/runs/{id}/export/{key}` | 复核批准后可下载，`key` 对应结果表标识 |
+| 启用监控 | `POST /api/runs/{id}/monitor/enable` | 负责人对获批运行启用双侧 CUSUM 偏差监控 |
+| 提交实测 | `POST /api/runs/{id}/monitor/measurements` | A、B 两台实验台的整批实测，原子校验超界与重复 |
+| 监控状态 | `GET /api/runs/{id}/monitor` | 闸门三态、逐批轨迹、两张 CUSUM 视图与报警 |
+| 下载表 | `GET /api/runs/{id}/export/{key}` | 监控闸门开放（`open`）后可下载，`key` 对应结果表标识 |
+
+获批模型启用监控后按制板顺序累计各批平均偏差及其相反数，每批扣除容差 `monitor_tolerance_mpa`（默认 0.10 MPa），负数归零，触线 `monitor_threshold_mpa`（默认 0.50 MPa）即报警。晚到实测整批补回，缺批在登记区间内用相邻已登记批平均偏差插补另算补录视图；两张视图都报警则退役，都不报警且无缺批才开放下载，结论不一或仍有缺批则暂扣。口径见 [BUSINESS.md](BUSINESS.md)。
 
 可在项目根生成完整的可重导演示 CSV。文件包含已测和待测分区，待测抗折一列为空。
 
@@ -48,3 +53,9 @@ docker compose exec -T backend python -c 'from src.domain.project import SPEC, d
 使用 Python 3.11，在 `backend` 安装 `requirements.txt`。可用 `DATABASE_URL` 和 `REDIS_URL` 指向已有 PostgreSQL、Redis，分别启动 `uvicorn src.main:app --port 19432` 和 `python -m src.worker`。`backend/src/domain` 按录入校验、模拟台账、PLS 路径、分量选型、独立回测和交接导出分工。`backend/src/{routes,services,models}` 提供 API、业务状态与持久化，`backend/{scripts,migrations}` 提供种子数据和数据库启动初始化。
 
 `backend/src/constants/workflow.py` 定义角色、运行状态和复核决定，分别用于路由授权、运行队列持久化和导出门槛。`train`、`holdout`、`pending` 由 `backend/src/domain/records.py` 校验，并用于 `project.py` 的分区编排。PLS1 生产计算使用 NumPy，随批次提供的 `test-artifacts/yangyang-gypsum-pls/tests/oracle.py` 使用 Krylov 子空间最小二乘独立核对。第三方依赖遵循各自许可证。
+
+监控口径与上线工作流由 `backend/src/domain/monitoring.py`（CUSUM 纯函数）和 `backend/src/services/monitoring.py`（启用、两台实测接纳、闸门重算）实现，配套测试在 `backend/tests/`，可在 `backend` 目录运行：
+
+```sh
+DATABASE_URL=sqlite:///local.db python -m pytest tests/
+```

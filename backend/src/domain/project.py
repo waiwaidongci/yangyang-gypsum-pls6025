@@ -12,7 +12,7 @@ __all__ = ["SPEC", "demo_rows", "normalize_rows", "analyze"]
 
 
 def analyze(rows: list[dict], settings: dict) -> dict:
-    maximum, threshold = parse_settings(settings)
+    maximum, threshold, _, _ = parse_settings(settings)
     records = sorted(normalize_rows(rows), key=lambda row: (row["batch_id"], row["id"]))
     train = [row for row in records if row["split"] == "train"]
     holdout = [row for row in records if row["split"] == "holdout"]

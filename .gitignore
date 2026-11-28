@@ -32,3 +32,7 @@ target/
 *.o
 *.obj
 .DS_Store
+
+# 本地 SQLite 与测试产物
+*.db
+.pytest_cache/

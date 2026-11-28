@@ -25,6 +25,10 @@ SETTINGS = [
      "min": 1, "max": len(FEATURES), "step": 1},
     {"key": "screening_mpa", "label": "优先实测筛查线（MPa）", "default": 4.2,
      "min": 0.1, "max": 30, "step": 0.1},
+    {"key": "monitor_tolerance_mpa", "label": "监控每批容差 k（MPa）", "default": 0.10,
+     "min": 0.0, "max": 5.0, "step": 0.01},
+    {"key": "monitor_threshold_mpa", "label": "监控报警线 h（MPa）", "default": 0.50,
+     "min": 0.01, "max": 30.0, "step": 0.01},
 ]
 SPEC = {
     "columns": list(COLUMNS),
@@ -35,6 +39,7 @@ SPEC = {
         "runs": "潜变量校准",
         "results": "批次留出结果",
         "reviews": "工坊实测交接",
+        "monitor": "获批模型上线偏差监控",
     },
     "limitation": "抗折估计用于安排破坏性实测。新批超出校准范围时优先实测，放行仍依据实测。",
     "dataset_name": "20261125-再生石膏板试条.csv",
@@ -42,9 +47,10 @@ SPEC = {
 }
 
 
-def parse_settings(settings: dict) -> tuple[int, float]:
+def parse_settings(settings: dict) -> tuple[int, float, float, float]:
     if settings.keys() - {option["key"] for option in SETTINGS}:
-        raise ValueError("运行参数仅接受 max_components 和 screening_mpa。")
+        raise ValueError("运行参数仅接受 max_components、screening_mpa、"
+                         "monitor_tolerance_mpa 和 monitor_threshold_mpa。")
     parsed = []
     for option in SETTINGS:
         value = settings.get(option["key"], option["default"])
@@ -52,7 +58,9 @@ def parse_settings(settings: dict) -> tuple[int, float]:
         if type(value) not in (int, float) or not low <= value <= high:
             raise ValueError(f'{option["label"]}须为 {low} 至 {high} 的数值。')
         parsed.append(value)
-    maximum, threshold = parsed
+    maximum, threshold, tolerance, alarm_line = parsed
     if maximum != int(maximum):
         raise ValueError("候选潜变量上限须为整数。")
-    return int(maximum), float(threshold)
+    if alarm_line <= tolerance:
+        raise ValueError("监控报警线须严格大于每批容差，否则零偏差也会触线。")
+    return int(maximum), float(threshold), float(tolerance), float(alarm_line)
